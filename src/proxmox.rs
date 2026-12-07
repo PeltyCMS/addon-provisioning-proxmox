@@ -34,6 +34,16 @@ async fn pve(
     Ok(r.get("data").cloned().unwrap_or(Value::Null))
 }
 
+fn console_url(server: &ServerConn, svc: &ServiceCtx) -> ProvisionResult<String> {
+    let console = if kind(svc) == "lxc" { "lxc" } else { "kvm" };
+    Ok(format!(
+        "{}/?console={console}&novnc=1&node={}&vmid={}",
+        server.base_url.trim_end_matches('/'),
+        node(server, svc),
+        remote_id(svc)?
+    ))
+}
+
 fn kind(svc: &ServiceCtx) -> &str {
     svc.module_data
         .get("type")
@@ -300,14 +310,11 @@ impl ProvisioningModule for Proxmox {
                         Some(json!({ "websocket": 1 })),
                     )
                     .await?;
-                    let console = if kind(svc) == "lxc" { "lxc" } else { "kvm" };
-                    let url = format!(
-                        "{}/?console={console}&novnc=1&node={}&vmid={}",
-                        server.base_url.trim_end_matches('/'),
-                        node(server, svc),
-                        remote_id(svc)?
-                    );
-                    Ok(json!({ "url": url, "port": t.get("port"), "ticket": t.get("ticket") }))
+                    Ok(json!({
+                        "url": console_url(server, svc)?,
+                        "port": t.get("port"),
+                        "ticket": t.get("ticket")
+                    }))
                 }
                 "change_password" => {
                     let pw = new_password(params)?;
@@ -327,6 +334,20 @@ impl ProvisioningModule for Proxmox {
                 }
                 _ => Err(ProvisionError::Config(format!("unknown action {action}"))),
             }
+        })
+    }
+
+    fn sso_url<'a>(
+        &'a self,
+        server: &'a ServerConn,
+        svc: &'a ServiceCtx,
+        token: &'a str,
+    ) -> BoxFuture<'a, ProvisionResult<Option<String>>> {
+        Box::pin(async move {
+            if let Some(u) = pelty_provisioning::sso::template_url(server, svc, token) {
+                return Ok(Some(u));
+            }
+            console_url(server, svc).map(Some)
         })
     }
 
